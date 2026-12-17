@@ -2,7 +2,9 @@ package com.visionx.app
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.Matrix
 import android.os.Bundle
 import android.view.Gravity
 import android.widget.FrameLayout
@@ -16,9 +18,8 @@ import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
-import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.objects.ObjectDetection
-import com.google.mlkit.vision.objects.defaults.ObjectDetectorOptions
+import org.tensorflow.lite.support.image.TensorImage
+import org.tensorflow.lite.task.vision.detector.ObjectDetector
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -28,19 +29,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var statusText: TextView
     private lateinit var countText: TextView
     private lateinit var fpsText: TextView
+
     private val cameraExecutor = Executors.newSingleThreadExecutor()
     private val processing = AtomicBoolean(false)
-    private var frameCounter = 0
+    private var detector: ObjectDetector? = null
+    private var inferenceCounter = 0
     private var fpsWindowStart = System.currentTimeMillis()
-
-    private val detector by lazy {
-        val options = ObjectDetectorOptions.Builder()
-            .setDetectorMode(ObjectDetectorOptions.STREAM_MODE)
-            .enableMultipleObjects()
-            .enableClassification()
-            .build()
-        ObjectDetection.getClient(options)
-    }
 
     private val permissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -115,16 +109,16 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, 14, 0, 0)
         }
-        fpsText = statView("CAMERA FPS", "--")
+        fpsText = statView("AI INFERENCE FPS", "--")
         countText = statView("OBJECTS", "0")
         stats.addView(fpsText, LinearLayout.LayoutParams(0, -2, 1f))
         stats.addView(countText, LinearLayout.LayoutParams(0, -2, 1f))
         root.addView(stats)
 
         val footer = TextView(this).apply {
-            text = "ON-DEVICE DETECTION  •  NO CLOUD"
+            text = "EFFICIENTDET LITE0  •  ON-DEVICE AI  •  OFFLINE"
             textSize = 9f
-            letterSpacing = 0.12f
+            letterSpacing = 0.08f
             gravity = Gravity.CENTER
             setTextColor(Color.rgb(85, 112, 126))
             setPadding(0, 15, 0, 3)
@@ -146,28 +140,54 @@ class MainActivity : AppCompatActivity() {
         }
 
     private fun startCamera() {
-        statusText.text = "CONNECTING CAMERA • LOCAL AI"
+        statusText.text = "LOADING EFFICIENTDET LITE0"
+        cameraExecutor.execute {
+            try {
+                val options = ObjectDetector.ObjectDetectorOptions.builder()
+                    .setMaxResults(8)
+                    .setScoreThreshold(0.35f)
+                    .build()
+                detector = ObjectDetector.createFromFileAndOptions(
+                    applicationContext,
+                    "efficientdet-lite0.tflite",
+                    options
+                )
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) {
+                        statusText.text = "AI READY • CONNECTING CAMERA"
+                        bindCamera()
+                    }
+                }
+            } catch (error: Exception) {
+                runOnUiThread {
+                    statusText.text = "AI MODEL ERROR: ${error.javaClass.simpleName}"
+                }
+            }
+        }
+    }
+
+    private fun bindCamera() {
         val providerFuture = ProcessCameraProvider.getInstance(this)
         providerFuture.addListener({
-            val provider = providerFuture.get()
-            val preview = Preview.Builder().build().also {
-                it.setSurfaceProvider(previewView.surfaceProvider)
-            }
-            val analysis = ImageAnalysis.Builder()
-                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                .setTargetResolution(android.util.Size(640, 480))
-                .build()
-
-            analysis.setAnalyzer(cameraExecutor) { imageProxy ->
-                analyzeFrame(imageProxy)
-            }
-
             try {
+                val provider = providerFuture.get()
+                val preview = Preview.Builder().build().also {
+                    it.setSurfaceProvider(previewView.surfaceProvider)
+                }
+                val analysis = ImageAnalysis.Builder()
+                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                    .setTargetResolution(android.util.Size(640, 480))
+                    .build()
+
+                analysis.setAnalyzer(cameraExecutor) { proxy ->
+                    analyzeFrame(proxy)
+                }
+
                 provider.unbindAll()
                 provider.bindToLifecycle(
                     this, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis
                 )
-                statusText.text = "SYSTEM ONLINE • OBJECT TRACKING ACTIVE"
+                statusText.text = "CAMERA LIVE • SCANNING FOR OBJECTS"
             } catch (error: Exception) {
                 statusText.text = "CAMERA ERROR: ${error.javaClass.simpleName}"
             }
@@ -175,58 +195,81 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun analyzeFrame(proxy: androidx.camera.core.ImageProxy) {
-        val now = System.currentTimeMillis()
-        frameCounter++
-        if (now - fpsWindowStart >= 1000) {
-            val measuredFps = frameCounter
-            frameCounter = 0
-            fpsWindowStart = now
-            runOnUiThread { fpsText.text = "CAMERA FPS\n$measuredFps" }
-        }
-
-        val mediaImage = proxy.image
-        if (mediaImage == null || !processing.compareAndSet(false, true)) {
+        if (!processing.compareAndSet(false, true)) {
             proxy.close()
             return
         }
 
-        val image = InputImage.fromMediaImage(mediaImage, proxy.imageInfo.rotationDegrees)
-        detector.process(image)
-            .addOnSuccessListener { objects ->
-                val mapped = objects.map { detected ->
-                    val label = detected.labels.firstOrNull()?.text ?: "OBJECT"
-                    val confidence = detected.labels.firstOrNull()?.confidence ?: 0f
-                    DetectionItem(
-                        detected.boundingBox,
-                        label,
-                        confidence,
-                        detected.trackingId
-                    )
-                }
-                runOnUiThread {
-                    overlay.setDetections(
-                        mapped,
-                        proxy.width,
-                        proxy.height,
-                        proxy.imageInfo.rotationDegrees
-                    )
+        var sourceBitmap: Bitmap? = null
+        var rotatedBitmap: Bitmap? = null
+        try {
+            val model = detector ?: throw IllegalStateException("MODEL NOT READY")
+            sourceBitmap = proxy.toBitmap()
+            val rotation = proxy.imageInfo.rotationDegrees
+            rotatedBitmap = if (rotation == 0) {
+                sourceBitmap
+            } else {
+                Bitmap.createBitmap(
+                    sourceBitmap, 0, 0, sourceBitmap.width, sourceBitmap.height,
+                    Matrix().apply { postRotate(rotation.toFloat()) }, true
+                )
+            }
+
+            val results = model.detect(TensorImage.fromBitmap(rotatedBitmap))
+            val mapped = results.mapNotNull { result ->
+                val category = result.categories.maxByOrNull { it.score }
+                val label = category?.label?.takeIf { it.isNotBlank() } ?: "UNKNOWN"
+                val confidence = category?.score ?: 0f
+                if (confidence < 0.20f) null
+                else DetectionItem(
+                    result.boundingBox,
+                    label,
+                    confidence
+                )
+            }
+
+            inferenceCounter++
+            val now = System.currentTimeMillis()
+            if (now - fpsWindowStart >= 1000) {
+                val measuredFps = inferenceCounter
+                inferenceCounter = 0
+                fpsWindowStart = now
+                runOnUiThread { fpsText.text = "AI INFERENCE FPS\n$measuredFps" }
+            }
+
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) {
+                    overlay.setDetections(mapped, rotatedBitmap.width, rotatedBitmap.height)
                     countText.text = "OBJECTS\n${mapped.size}"
+                    statusText.text = if (mapped.isEmpty()) {
+                        "SCANNING • NO KNOWN OBJECT"
+                    } else {
+                        "DETECTED ${mapped.size} OBJECT(S)"
+                    }
                 }
             }
-            .addOnFailureListener {
-                runOnUiThread {
-                    statusText.text = "DETECTION TEMPORARILY UNAVAILABLE"
+        } catch (error: Exception) {
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) {
+                    statusText.text = "AI ERROR: ${error.javaClass.simpleName}"
                 }
             }
-            .addOnCompleteListener {
-                processing.set(false)
-                proxy.close()
+        } finally {
+            if (rotatedBitmap != null && rotatedBitmap !== sourceBitmap) {
+                rotatedBitmap.recycle()
             }
+            sourceBitmap?.recycle()
+            proxy.close()
+            processing.set(false)
+        }
     }
 
     override fun onDestroy() {
         super.onDestroy()
+        cameraExecutor.execute {
+            detector?.close()
+            detector = null
+        }
         cameraExecutor.shutdown()
-        detector.close()
     }
 }
