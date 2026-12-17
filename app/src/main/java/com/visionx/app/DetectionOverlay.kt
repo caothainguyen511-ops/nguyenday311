@@ -7,10 +7,9 @@ import android.graphics.RectF
 import android.view.View
 
 data class DetectionItem(
-    val bounds: android.graphics.Rect,
+    val bounds: RectF,
     val label: String,
-    val confidence: Float,
-    val trackingId: Int?
+    val confidence: Float
 )
 
 class DetectionOverlay(context: Context) : View(context) {
@@ -30,26 +29,21 @@ class DetectionOverlay(context: Context) : View(context) {
     }
 
     private var items: List<DetectionItem> = emptyList()
-    private var sourceWidth = 640
-    private var sourceHeight = 480
+    private var sourceWidth = 1
+    private var sourceHeight = 1
 
-    fun setDetections(
-        newItems: List<DetectionItem>,
-        width: Int,
-        height: Int,
-        rotationDegrees: Int
-    ) {
+    fun setDetections(newItems: List<DetectionItem>, width: Int, height: Int) {
         items = newItems
-        sourceWidth = if (rotationDegrees % 180 == 0) width else height
-        sourceHeight = if (rotationDegrees % 180 == 0) height else width
+        sourceWidth = width.coerceAtLeast(1)
+        sourceHeight = height.coerceAtLeast(1)
         invalidate()
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        if (sourceWidth <= 0 || sourceHeight <= 0) return
+        if (width == 0 || height == 0) return
 
-        // Initial centered-crop mapping; validate alignment on the target phone.
+        // Match PreviewView.FILL_CENTER using the rotated analysis-frame dimensions.
         val scale = maxOf(width.toFloat() / sourceWidth, height.toFloat() / sourceHeight)
         val dx = (width - sourceWidth * scale) / 2f
         val dy = (height - sourceHeight * scale) / 2f
@@ -62,20 +56,17 @@ class DetectionOverlay(context: Context) : View(context) {
                 item.bounds.bottom * scale + dy
             )
             canvas.drawRoundRect(rect, 10f, 10f, boxPaint)
-            val confidence = if (item.confidence > 0f) {
-                " ${(item.confidence * 100).toInt()}%"
-            } else {
-                ""
-            }
-            val title = item.label.uppercase() + confidence
+
+            val title = "${item.label.uppercase()} ${(item.confidence * 100).toInt()}%"
             val padding = 12f
             val textWidth = textPaint.measureText(title)
+            val left = rect.left.coerceIn(0f, (width - textWidth - padding * 2).coerceAtLeast(0f))
             val top = (rect.top - 43f).coerceAtLeast(0f)
             canvas.drawRoundRect(
-                rect.left, top, rect.left + textWidth + padding * 2,
+                left, top, left + textWidth + padding * 2,
                 top + 38f, 8f, 8f, labelBg
             )
-            canvas.drawText(title, rect.left + padding, top + 28f, textPaint)
+            canvas.drawText(title, left + padding, top + 28f, textPaint)
         }
     }
 }
