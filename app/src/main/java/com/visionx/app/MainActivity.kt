@@ -204,18 +204,19 @@ class MainActivity : AppCompatActivity() {
         var rotatedBitmap: Bitmap? = null
         try {
             val model = detector ?: throw IllegalStateException("MODEL NOT READY")
-            sourceBitmap = proxy.toBitmap()
+            val rawBitmap = proxy.toBitmap()
+            sourceBitmap = rawBitmap
             val rotation = proxy.imageInfo.rotationDegrees
-            rotatedBitmap = if (rotation == 0) {
-                sourceBitmap
+            val inferenceBitmap = if (rotation == 0) {
+                rawBitmap
             } else {
                 Bitmap.createBitmap(
-                    sourceBitmap, 0, 0, sourceBitmap.width, sourceBitmap.height,
+                    rawBitmap, 0, 0, rawBitmap.width, rawBitmap.height,
                     Matrix().apply { postRotate(rotation.toFloat()) }, true
-                )
+                ).also { rotatedBitmap = it }
             }
 
-            val results = model.detect(TensorImage.fromBitmap(rotatedBitmap))
+            val results = model.detect(TensorImage.fromBitmap(inferenceBitmap))
             val mapped = results.mapNotNull { result ->
                 val category = result.categories.maxByOrNull { it.score }
                 val label = category?.label?.takeIf { it.isNotBlank() } ?: "UNKNOWN"
@@ -239,7 +240,7 @@ class MainActivity : AppCompatActivity() {
 
             runOnUiThread {
                 if (!isFinishing && !isDestroyed) {
-                    overlay.setDetections(mapped, rotatedBitmap.width, rotatedBitmap.height)
+                    overlay.setDetections(mapped, inferenceBitmap.width, inferenceBitmap.height)
                     countText.text = "OBJECTS\n${mapped.size}"
                     statusText.text = if (mapped.isEmpty()) {
                         "SCANNING • NO KNOWN OBJECT"
