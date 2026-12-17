@@ -222,6 +222,8 @@ class MainActivity : AppCompatActivity() {
                 ).also { rotatedBitmap = it }
             }
 
+            val inferenceWidth = inferenceBitmap.width
+            val inferenceHeight = inferenceBitmap.height
             val mpImage = BitmapImageBuilder(inferenceBitmap).build()
             val results = model.detect(mpImage)
             val mapped = results.detections().mapNotNull { detection ->
@@ -243,7 +245,7 @@ class MainActivity : AppCompatActivity() {
 
             runOnUiThread {
                 if (!isFinishing && !isDestroyed) {
-                    overlay.setDetections(mapped, inferenceBitmap.width, inferenceBitmap.height)
+                    overlay.setDetections(mapped, inferenceWidth, inferenceHeight)
                     countText.text = "OBJECTS\n${mapped.size}"
                     statusText.text = if (mapped.isEmpty()) {
                         "SCANNING • NO KNOWN OBJECT"
