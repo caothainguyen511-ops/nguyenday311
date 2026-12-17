@@ -154,9 +154,8 @@ class MainActivity : AppCompatActivity() {
                     .setMaxResults(8)
                     .setScoreThreshold(0.35f)
                     .build()
-                detector = ObjectDetector.createFromFileAndOptions(
+                detector = ObjectDetector.createFromOptions(
                     applicationContext,
-                    "efficientdet-lite0.tflite",
                     options
                 )
                 runOnUiThread {
