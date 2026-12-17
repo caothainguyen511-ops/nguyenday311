@@ -26,6 +26,14 @@ jobs:
         with:
           gradle-version: "8.9"
 
+      - name: Download EfficientDet-Lite0 model
+        run: |
+          mkdir -p app/src/main/assets
+          curl --fail --location --retry 3 \
+            "https://storage.googleapis.com/download.tensorflow.org/models/tflite/task_library/object_detection/rpi/lite-model_efficientdet_lite0_detection_metadata_1.tflite" \
+            --output app/src/main/assets/efficientdet-lite0.tflite
+          test "$(stat -c%s app/src/main/assets/efficientdet-lite0.tflite)" -gt 1000000
+
       - name: Build debug APK
         run: gradle --no-daemon assembleDebug
 
