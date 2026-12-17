@@ -18,8 +18,10 @@ import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
-import org.tensorflow.lite.support.image.TensorImage
-import org.tensorflow.lite.task.vision.detector.ObjectDetector
+import com.google.mediapipe.framework.image.BitmapImageBuilder
+import com.google.mediapipe.tasks.core.BaseOptions
+import com.google.mediapipe.tasks.vision.core.RunningMode
+import com.google.mediapipe.tasks.vision.objectdetector.ObjectDetector
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -143,7 +145,12 @@ class MainActivity : AppCompatActivity() {
         statusText.text = "LOADING EFFICIENTDET LITE0"
         cameraExecutor.execute {
             try {
+                val baseOptions = BaseOptions.builder()
+                    .setModelAssetPath("efficientdet-lite0.tflite")
+                    .build()
                 val options = ObjectDetector.ObjectDetectorOptions.builder()
+                    .setBaseOptions(baseOptions)
+                    .setRunningMode(RunningMode.IMAGE)
                     .setMaxResults(8)
                     .setScoreThreshold(0.35f)
                     .build()
@@ -216,17 +223,14 @@ class MainActivity : AppCompatActivity() {
                 ).also { rotatedBitmap = it }
             }
 
-            val results = model.detect(TensorImage.fromBitmap(inferenceBitmap))
-            val mapped = results.mapNotNull { result ->
-                val category = result.categories.maxByOrNull { it.score }
-                val label = category?.label?.takeIf { it.isNotBlank() } ?: "UNKNOWN"
-                val confidence = category?.score ?: 0f
+            val mpImage = BitmapImageBuilder(inferenceBitmap).build()
+            val results = model.detect(mpImage)
+            val mapped = results.detections().mapNotNull { detection ->
+                val category = detection.categories().maxByOrNull { it.score() }
+                val label = category?.categoryName()?.takeIf { it.isNotBlank() } ?: "UNKNOWN"
+                val confidence = category?.score() ?: 0f
                 if (confidence < 0.20f) null
-                else DetectionItem(
-                    result.boundingBox,
-                    label,
-                    confidence
-                )
+                else DetectionItem(detection.boundingBox(), label, confidence)
             }
 
             inferenceCounter++
